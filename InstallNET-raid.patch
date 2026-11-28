@@ -1,0 +1,107 @@
+--- a/InstallNET.sh
++++ b/InstallNET.sh
+@@ -63,6 +63,7 @@
+ export setIPv6='1'
+ export setRaid=''
+ export setDisk=''
++export setRaidDisks=''
+ export swapSpace='0'
+ export partitionTable='mbr'
+ export fileSystem=''
+@@ -272,6 +273,12 @@
+ 		setDisk="$1"
+ 		shift
+ 		;;
++	-raid-disks | -raid-disk | -setraid)
++		shift
++		setRaidDisks="$1"
++		[[ -z "$setRaidDisks" ]] && { echo -ne "\n[Error] -raid-disks requires a value!\n"; exit 1; }
++		shift
++		;;
+ 	-swap | -virtualmemory | -virtualram)
+ 		shift
+ 		setSwap="$1"
+@@ -360,7 +367,7 @@
+ 		;;
+ 	*)
+ 		if [[ "$1" != 'error' ]]; then echo -ne "\nInvaild option: '$1'\n\n"; fi
+-		echo -ne " Usage:\n\tbash $(basename $0)\t-debian          [${underLine}${yellow}dists-name${plain}]\n\t\t\t\t-ubuntu          [${underLine}dists-name${plain}]\n\t\t\t\t-kali            [${underLine}dists-name${plain}]\n\t\t\t\t-alpine          [${underLine}dists-name${plain}]\n\t\t\t\t-centos          [${underLine}dists-name${plain}]\n\t\t\t\t-rockylinux      [${underLine}dists-name${plain}]\n\t\t\t\t-almalinux       [${underLine}dists-name${plain}]\n\t\t\t\t-fedora          [${underLine}dists-name${plain}]\n\t\t\t\t-windows         [${underLine}dists-name${plain}]\n\t\t\t\t-architecture    [32/i386|64/${underLine}${yellow}amd64${plain}|arm/${underLine}${yellow}arm64${plain}]\n\t\t\t\t--ip-addr/--ip-gate/--ip-mask\n\t\t\t\t-apt/-yum/-mirror\n\t\t\t\t-dd/--image      [image-url]\n\t\t\t\t-pwd             [linux-password]\n\t\t\t\t-port            [linux-ssh-port]\n"
++		echo -ne " Usage:\n\tbash $(basename $0)\t-debian          [${underLine}${yellow}dists-name${plain}]\n\t\t\t\t-ubuntu          [${underLine}dists-name${plain}]\n\t\t\t\t-kali            [${underLine}dists-name${plain}]\n\t\t\t\t-alpine          [${underLine}dists-name${plain}]\n\t\t\t\t-centos          [${underLine}dists-name${plain}]\n\t\t\t\t-rockylinux      [${underLine}dists-name${plain}]\n\t\t\t\t-almalinux       [${underLine}dists-name${plain}]\n\t\t\t\t-fedora          [${underLine}dists-name${plain}]\n\t\t\t\t-windows         [${underLine}dists-name${plain}]\n\t\t\t\t-architecture    [32/i386|64/${underLine}${yellow}amd64${plain}|arm/${underLine}${yellow}arm64${plain}]\n\t\t\t\t--ip-addr/--ip-gate/--ip-mask\n\t\t\t\t-apt/-yum/-mirror\n\t\t\t\t-dd/--image      [image-url]\n\t\t\t\t-setdisk         [all|sda]\n\t\t\t\t-raid            [0|1|5|6|10]\n\t\t\t\t-raid-disks      [sda,sdb|/dev/disk/by-id/...]\n\t\t\t\t-pwd             [linux-password]\n\t\t\t\t-port            [linux-ssh-port]\n"
+ 		exit 1
+ 		;;
+ 	esac
+@@ -740,6 +747,62 @@
+ 	# Redhat cloud init install needs at least 10GB drive space.
+ 	# Windows needs at least 15GB drive space.
+ 	diskCapacity=$(lsblk -ipb | grep -w "$IncDisk" | awk {'print $4'})
++	[[ -n "$setRaidDisks" && -z "$setRaid" ]] && {
++		echo -ne "\n[${red}Error${plain}] -raid-disks requires -raid!\n"
++		exit 1
++	}
++	[[ -n "$setRaid" && -n "$setRaidDisks" ]] && selectRaidDisks
++}
++
++# Select a subset of disks for RAID. Accepts sda, /dev/sda, /dev/disk/by-id/..., or a disk SERIAL.
++function selectRaidDisks() {
++	local token dev name found x y exists
++	local -a selected=()
++	local -a dedup=()
++	for token in $(echo "$setRaidDisks" | tr ',' ' '); do
++		[[ -z "$token" ]] && continue
++		if [[ "$token" == "all" ]]; then
++			selected=($AllDisks)
++			break
++		fi
++		if [[ "$token" == /dev/* ]]; then
++			if [[ "$token" == /dev/disk/by-id/* || -L "$token" ]]; then
++				dev=$(readlink -f "$token" 2>/dev/null)
++			else
++				dev="$token"
++			fi
++		else
++			dev="/dev/$token"
++		fi
++		if echo " $AllDisks " | grep -q " $dev "; then
++			selected+=("$dev")
++			continue
++		fi
++		name=$(basename "$dev")
++		found=$(lsblk -dn -o NAME,SERIAL 2>/dev/null | awk -v n="$name" -v s="$token" '$1==n || $2==s {print "/dev/"$1; exit}')
++		if [[ -n "$found" ]] && echo " $AllDisks " | grep -q " $found "; then
++			selected+=("$found")
++			continue
++		fi
++		echo -ne "\n[${red}Error${plain}] RAID disk not found: $token\n"
++		exit 1
++	done
++	for x in "${selected[@]}"; do
++		exists=0
++		for y in "${dedup[@]}"; do
++			[[ "$x" == "$y" ]] && exists=1 && break
++		done
++		[[ "$exists" == "0" ]] && dedup+=("$x")
++	done
++	[[ ${#dedup[@]} -eq 0 ]] && {
++		echo -ne "\n[${red}Error${plain}] -raid-disks selected no valid disk!\n"
++		exit 1
++	}
++	AllDisks=$(printf '%s ' "${dedup[@]}" | sed 's/ $//')
++	disksNum=${#dedup[@]}
++	echo " $AllDisks " | grep -q " $IncDisk " || IncDisk="${dedup[0]}"
++	diskCapacity=$(lsblk -ipb | grep -w "$IncDisk" | awk {'print $4'})
++	echo -ne "\n[${aoiBlue}Info${plain}] RAID disks: $AllDisks (${disksNum})\n"
+ }
+ 
+ # Check if there are several cloud init configs in CD drive.
+@@ -3514,6 +3577,11 @@
+ fi
+ 
+ setDisk=$(echo "$setDisk" | sed 's/[A-Z]/\l&/g')
++# Convenience: allow -setdisk "sda,sdb" together with -raid to mean the RAID disk set.
++if [[ -n "$setRaid" && -z "$setRaidDisks" ]] && { [[ "$setDisk" == *","* ]] || [[ "$setDisk" == *" "* ]]; }; then
++	setRaidDisks="$setDisk"
++	setDisk=""
++fi
+ getDisk "$setDisk" "$linux_relese"
+ if [[ "$targetRelese" == 'AlmaLinux' ]] || [[ "$targetRelese" == 'Rocky' ]]; then
+ 	[[ "$diskCapacity" -lt "10737418240" ]] && {
